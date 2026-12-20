@@ -38,7 +38,10 @@ if ($mode === 'border') {
         $p = isset($f['properties']) ? $f['properties'] : [];
         $type = isset($f['geometry']['type']) ? $f['geometry']['type'] : '';
         $code = isset($p['ISO3166-2']) ? $p['ISO3166-2'] : '';
-        if (! preg_match('/^FR-/', $code) or (isset($p['boundary']) and $p['boundary'] !== 'administrative')) {
+        // Только регионы (FR-IDF, FR-ARA…, Корсика FR-20R): департаменты (FR-75C, FR-2A…) тоже приходят с ISO3166-2,
+        // а перекрывающиеся полигоны в одном мультиполигоне osmium считает дырами — от Франции оставалось 38 объектов (20.12.2026)
+        $level = isset($p['admin_level']) ? (string) $p['admin_level'] : '';
+        if (! preg_match('/^FR-([A-Z]{3}|20R)$/', $code) or $level !== '4' or (isset($p['boundary']) and $p['boundary'] !== 'administrative')) {
             continue;
         }
         if ($type === 'Polygon') {
@@ -53,7 +56,7 @@ if ($mode === 'border') {
         $names[$code] = true;
     }
     // 13 регионов метрополии с Корсикой; заморские в выгрузке Geofabrik не собираются
-    if (count($names) < 13) {
+    if (count($names) !== 13) {
         fwrite(STDERR, 'Regions of France: only '.count($names).' ('.implode(', ', array_keys($names)).")\n");
         exit(1);
     }
