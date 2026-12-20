@@ -1,0 +1,157 @@
+# Еженедельная выгрузка магазинов, торговых центров и ориентиров Франции (метрополия и Корсика) из OpenStreetMap
+# для карты магазинов baisseprix.fr (копия workflow aeronavtik/tieferpreis-at-osm с данными Франции, 20.12.2026). Результат публикуется на GitHub Pages:
+#   https://<пользователь>.github.io/<репозиторий>/meta.json, food.json, other.json, places.json
+
+name: OSM export
+
+on:
+  schedule:
+    # Раз в неделю (решение владельца 16.12.2026: каждый день — слишком часто, файл Франции ~4,7 ГБ, а магазины меняются редко).
+    # Суббота 18:15 UTC: сайт забирает новую выгрузку в 03:30 воскресенья, запас — на опоздание расписания GitHub.
+    # Вторник — запасной запуск: если субботняя выгрузка вышла, он сразу заканчивается
+    - cron: '15 18 * * 6'
+    - cron: '15 18 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: osm-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy3.outputs.page_url || steps.deploy2.outputs.page_url || steps.deploy1.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Install osmium
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
+
+      - name: Download France extract (Geofabrik)
+        id: download
+        run: |
+          # Запасной запуск по расписанию не нужен, если выгрузке меньше пяти дней (432000 с)
+          generated=$(curl -sSfL --retry 3 --max-time 30 "https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/meta.json" | grep -oE '"generated":"[^"]+"' | cut -d'"' -f4) || true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 432000 ]; then
+            echo "Выгрузка от $generated свежая, новая не нужна"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # «latest» у Geofabrik иногда ведёт на ещё не выложенный файл (23.11.2026: lithuania-261122 → 404),
+          # тогда берём последний доступный файл с датой из списка папки
+          base=https://download.geofabrik.de/europe/france
+          # get адрес повторы: причина неудачи видна в аннотациях запуска
+          get() {
+            local code=0
+            # Франция — ~4,7 ГБ (как Германия, отсюда запас по времени),
+            # повтор докачивает файл (-C -), а не начинает заново
+            curl -sSfL -C - --retry "$2" --retry-delay 60 --retry-all-errors --connect-timeout 30 --max-time 4200 --speed-limit 100000 --speed-time 60 -o france.osm.pbf "$1" || code=$?
+            if [ "$code" -ne 0 ]; then echo "::warning::$1: curl $code"; fi
+            return "$code"
+          }
+          if get "$base/france-latest.osm.pbf" 4; then exit 0; fi
+          files=$(curl -sSfL --retry 3 --retry-delay 30 --retry-all-errors --connect-timeout 30 --max-time 60 "$base/" | grep -oE 'france-[0-9]{6}\.osm\.pbf' | sort -ru | sed -n '1,2p') || true
+          if [ -z "$files" ]; then echo "::warning::список файлов $base/ не загрузился"; fi
+          for f in $files; do
+            echo "::warning::france-latest недоступен, пробую $f"
+            rm -f france.osm.pbf   # недокачанный файл другой даты докачивать нельзя
+            if get "$base/$f" 1; then exit 0; fi
+          done
+          # Geofabrik не отвечает (curl 7 — нет соединения ~6 минут: Эстония 28.11 и 06.12, Литва 02.12.2026): второй заход через
+          # 15 минут, потом — пропуск, если опубликованной выгрузке меньше девяти дней: сайт берёт её, через три дня будет запасной запуск
+          echo "::warning::Geofabrik не отвечает, второй заход через 15 минут"
+          sleep 900
+          if get "$base/france-latest.osm.pbf" 2; then exit 0; fi
+          if [ -n "$generated" ] && [ $(( $(date +%s) - $(date -d "$generated" +%s) )) -lt 777600 ]; then
+            echo "::warning::Geofabrik недоступен: выгрузка пропущена, на сайте остаётся выгрузка от $generated"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::Geofabrik недоступен, а опубликованной выгрузке больше девяти дней (${generated:-meta.json не прочитан})"
+          exit 1
+
+      - name: Filter shops, malls and landmarks, cut by the official border
+        if: steps.download.outputs.skip != 'true'
+        run: |
+          # Сначала отбор, потом обрезка: вырезать границу из всего файла долго и требует вдвое больше места на диске
+          # Граница — регионы метрополии (admin_level=4): отношение всей Франции включает заморские территории, которых в файле нет
+          osmium tags-filter france.osm.pbf r/admin_level=4 -o border.osm.pbf --overwrite
+          osmium export border.osm.pbf --geometry-types=polygon -f geojson -o border.geojson --overwrite
+          php build.php border border.geojson border-fr.geojson
+          osmium tags-filter france.osm.pbf \
+            nwr/shop=supermarket,convenience,wholesale,general,department_store,mall,beverages,frozen_food,chocolate,confectionery,greengrocer,chemist,perfumery,cosmetics,doityourself,hardware,furniture,variety_store,houseware,garden_centre,interior_decoration,household_linen,bed,kitchen,trade,clothes,fashion,shoes,electronics,computer,appliance,hifi,pet,stationery,sports,outdoor,coffee,gift,discount,car_parts,car_repair,tyres,books,toys,agrarian,art,craft \
+            nwr/amenity=bus_station,townhall,marketplace,hospital,post_office,place_of_worship \
+            nwr/railway=station,halt \
+            nwr/tourism=museum \
+            -o filtered-all.osm.pbf --overwrite
+          osmium extract -p border-fr.geojson filtered-all.osm.pbf -o filtered.osm.pbf --overwrite
+          osmium export filtered.osm.pbf -f geojsonseq --add-unique-id=type_id --geometry-types=point,linestring,polygon -x print_record_separator=false -o filtered.geojsonseq --overwrite
+
+      - name: Build JSON files
+        if: steps.download.outputs.skip != 'true'
+        run: |
+          export OSM_TIMESTAMP="$(osmium fileinfo -g header.option.osmosis_replication_timestamp france.osm.pbf || true)"
+          mkdir -p out
+          php build.php features filtered.geojsonseq out
+          touch out/.nojekyll
+
+      - name: Add building addresses to shops without a house number
+        if: steps.download.outputs.skip != 'true'
+        run: |
+          # В OSM магазин часто — точка без адреса внутри здания с адресом: берём адрес здания или адресной точки до 30 м
+          # Адресов во Франции десятки миллионов: через канал, без файла на десяток гигабайт
+          osmium tags-filter france.osm.pbf nwr/addr:housenumber -o addr.osm.pbf --overwrite
+          rm -f france.osm.pbf
+          set -o pipefail
+          osmium export addr.osm.pbf -c addr-export.json -f geojsonseq --geometry-types=point,polygon -x print_record_separator=false -o - | php build.php addresses php://stdin out
+
+      - uses: actions/configure-pages@v6
+        if: steps.download.outputs.skip != 'true'
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.download.outputs.skip != 'true'
+        with:
+          path: out
+
+      # Сразу после загрузки GitHub не всегда видит артефакт («No artifacts named github-pages», 24.11.2026 — у Латвии и Эстонии),
+      # а сама публикация иногда падает («Deployment failed, try again later», 24.11.2026 — у Литвы): пауза и до трёх попыток
+      - name: Wait for the artifact
+        if: steps.download.outputs.skip != 'true'
+        run: sleep 20
+      - id: deploy1
+        if: steps.download.outputs.skip != 'true'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Pause before the second attempt
+        if: steps.deploy1.outcome == 'failure'
+        run: sleep 60
+      - id: deploy2
+        if: steps.deploy1.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - name: Pause before the third attempt
+        if: steps.deploy2.outcome == 'failure'
+        run: sleep 180
+      - id: deploy3
+        if: steps.deploy2.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+
+      - name: Keep the schedule alive
+        run: |
+          # GitHub отключает расписание, если в репозитории 60 дней нет коммитов: раз в 50 дней — пустой служебный коммит
+          last=$(git log -1 --format=%ct)
+          if [ $(( $(date +%s) - last )) -gt 4320000 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "keepalive: schedule stays active"
+            git push
+          fi

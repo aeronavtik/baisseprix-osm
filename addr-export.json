@@ -1,0 +1,7 @@
+{
+    "attributes": {
+        "type": false,
+        "id": false
+    },
+    "include_tags": ["addr:street", "addr:place", "addr:housenumber", "addr:city", "addr:postcode"]
+}
