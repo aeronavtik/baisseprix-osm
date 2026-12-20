@@ -22,8 +22,9 @@
      они стоят, а если такого нет — ближайшей адресной точки не дальше 30 м. В OSM магазин часто — точка
      без адреса внутри здания с адресом.
 
- php build.php towns places.geojsonseq out/
-     После addresses: точкам без addr:city дописывает ближайший населённый пункт (place=city/town/village).
+ PLACES=towns.geojsonseq php build.php towns communes.geojsonseq out/
+     После addresses: точкам без addr:city дописывает коммуну (admin_level=8), в которой они стоят, а вне границ —
+     ближайший населённый пункт (place=city/town/village) из файла PLACES.
 */
 
 if ($argc < 4) {
@@ -180,13 +181,29 @@ function in_polygon($lng, $lat, $poly)
 }
 
 if ($mode === 'towns') {
-    // Во Франции у многих магазинов в OSM нет addr:city (а часто и всего адреса): город — ближайший населённый пункт
-    // (place=city/town/village с названием). Город «тянет» дальше деревни: расстояние делится на вес, предел — 4 км веса 1
+    // Во Франции у многих магазинов в OSM нет addr:city (а часто и всего адреса). Город — коммуна (admin_level=8), в границах
+    // которой стоит точка; вне всех границ (у берега, на краю выгрузки) — ближайший населённый пункт place=city/town/village
+    // из файла в переменной PLACES (город «тянет» дальше деревни: расстояние делится на вес, предел — 4 км веса 1).
+    // По одному ближайшему пункту окраины больших городов уходили соседям: у Парижа оставалось 1064 магазина из ~1400.
     $dir = rtrim($output, '/');
-    $cell = 0.1;
-    $weight = ['city' => 3.0, 'town' => 1.5, 'village' => 1.0];
+    $cell = 0.05;
+    $data = [];
     $grid = [];
-    $places = 0;
+    $need = 0;
+    foreach (['food', 'other'] as $set) {
+        $data[$set] = json_decode(file_get_contents("{$dir}/{$set}.json"), true);
+        foreach ($data[$set]['elements'] as $i => $el) {
+            if (isset($el['tags']['addr:city']) and trim($el['tags']['addr:city']) !== '') {
+                continue;
+            }
+            $grid[(int) floor($el['lon'] / $cell).':'.(int) floor($el['lat'] / $cell)][] = [$set, $i, $el['lat'], $el['lon']];
+            $need++;
+        }
+    }
+
+    // 1. Коммуны: поток полигонов osmium
+    $found = [];
+    $communes = 0;
     $fh = fopen($input, 'r');
     while (($line = fgets($fh)) !== false) {
         $line = trim($line, "\x1e \t\r\n");
@@ -195,56 +212,108 @@ if ($mode === 'towns') {
         }
         $f = json_decode($line, true);
         $t = isset($f['properties']) ? $f['properties'] : [];
-        $kind = isset($t['place']) ? $t['place'] : '';
         $name = isset($t['name:fr']) ? $t['name:fr'] : (isset($t['name']) ? $t['name'] : '');
-        if (! isset($weight[$kind]) or trim($name) === '' or (isset($f['geometry']['type']) and $f['geometry']['type'] !== 'Point')) {
+        $g = isset($f['geometry']) ? $f['geometry'] : [];
+        $type = isset($g['type']) ? $g['type'] : '';
+        if (! isset($t['admin_level']) or (string) $t['admin_level'] !== '8' or trim($name) === '' or ! in_array($type, ['Polygon', 'MultiPolygon'], true)) {
             continue;
         }
-        [$lng, $lat] = $f['geometry']['coordinates'];
-        $grid[(int) floor($lng / $cell).':'.(int) floor($lat / $cell)][] = [$lat, $lng, trim($name), $weight[$kind]];
-        $places++;
-    }
-    fclose($fh);
-
-    $filled = 0;
-    $need = 0;
-    $data = [];
-    foreach (['food', 'other'] as $set) {
-        $data[$set] = json_decode(file_get_contents("{$dir}/{$set}.json"), true);
-        foreach ($data[$set]['elements'] as $i => $el) {
-            if (isset($el['tags']['addr:city']) and trim($el['tags']['addr:city']) !== '') {
-                continue;
+        $communes++;
+        $polys = $type === 'Polygon' ? [$g['coordinates']] : $g['coordinates'];
+        foreach ($polys as $poly) {
+            $minLat = $minLng = 999;
+            $maxLat = $maxLng = -999;
+            foreach ($poly[0] as $c) {
+                $minLng = min($minLng, $c[0]);
+                $maxLng = max($maxLng, $c[0]);
+                $minLat = min($minLat, $c[1]);
+                $maxLat = max($maxLat, $c[1]);
             }
-            $need++;
-            $cx = (int) floor($el['lon'] / $cell);
-            $cy = (int) floor($el['lat'] / $cell);
-            $best = null;
-            $score = 4000;
-            for ($x = $cx - 1; $x <= $cx + 1; $x++) {
-                for ($y = $cy - 1; $y <= $cy + 1; $y++) {
+            for ($x = (int) floor($minLng / $cell); $x <= (int) floor($maxLng / $cell); $x++) {
+                for ($y = (int) floor($minLat / $cell); $y <= (int) floor($maxLat / $cell); $y++) {
                     foreach (isset($grid["{$x}:{$y}"]) ? $grid["{$x}:{$y}"] : [] as $p) {
-                        $s = meters($el['lat'], $el['lon'], $p[0], $p[1]) / $p[3];
-                        if ($s < $score) {
-                            $score = $s;
-                            $best = $p[2];
+                        $key = $p[0].':'.$p[1];
+                        if (isset($found[$key]) or $p[2] < $minLat or $p[2] > $maxLat or $p[3] < $minLng or $p[3] > $maxLng) {
+                            continue;
+                        }
+                        if (in_polygon($p[3], $p[2], $poly)) {
+                            $found[$key] = trim($name);
                         }
                     }
                 }
             }
-            if ($best !== null) {
-                $data[$set]['elements'][$i]['tags']['addr:city'] = $best;
-                $filled++;
+        }
+    }
+    fclose($fh);
+    $byCommune = count($found);
+
+    // 2. Остальные — ближайший населённый пункт
+    $places = 0;
+    $byPlace = 0;
+    $file = getenv('PLACES') ?: '';
+    if ($file !== '' and is_file($file)) {
+        $weight = ['city' => 3.0, 'town' => 1.5, 'village' => 1.0];
+        $pc = 0.1;
+        $pg = [];
+        $fh = fopen($file, 'r');
+        while (($line = fgets($fh)) !== false) {
+            $line = trim($line, "\x1e \t\r\n");
+            if ($line === '') {
+                continue;
+            }
+            $f = json_decode($line, true);
+            $t = isset($f['properties']) ? $f['properties'] : [];
+            $kind = isset($t['place']) ? $t['place'] : '';
+            $name = isset($t['name:fr']) ? $t['name:fr'] : (isset($t['name']) ? $t['name'] : '');
+            if (! isset($weight[$kind]) or trim($name) === '' or (isset($f['geometry']['type']) and $f['geometry']['type'] !== 'Point')) {
+                continue;
+            }
+            [$lng, $lat] = $f['geometry']['coordinates'];
+            $pg[(int) floor($lng / $pc).':'.(int) floor($lat / $pc)][] = [$lat, $lng, trim($name), $weight[$kind]];
+            $places++;
+        }
+        fclose($fh);
+        foreach ($grid as $list) {
+            foreach ($list as $p) {
+                $key = $p[0].':'.$p[1];
+                if (isset($found[$key])) {
+                    continue;
+                }
+                $cx = (int) floor($p[3] / $pc);
+                $cy = (int) floor($p[2] / $pc);
+                $best = null;
+                $score = 4000;
+                for ($x = $cx - 1; $x <= $cx + 1; $x++) {
+                    for ($y = $cy - 1; $y <= $cy + 1; $y++) {
+                        foreach (isset($pg["{$x}:{$y}"]) ? $pg["{$x}:{$y}"] : [] as $q) {
+                            $s = meters($p[2], $p[3], $q[0], $q[1]) / $q[3];
+                            if ($s < $score) {
+                                $score = $s;
+                                $best = $q[2];
+                            }
+                        }
+                    }
+                }
+                if ($best !== null) {
+                    $found[$key] = $best;
+                    $byPlace++;
+                }
             }
         }
+    }
+
+    foreach ($found as $key => $city) {
+        [$set, $i] = explode(':', $key);
+        $data[$set]['elements'][(int) $i]['tags']['addr:city'] = $city;
     }
     foreach ($data as $set => $d) {
         file_put_contents("{$dir}/{$set}.json", json_encode($d, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
     }
     $meta = json_decode(file_get_contents("{$dir}/meta.json"), true);
-    $meta['towns'] = ['places' => $places, 'without_city' => $need, 'filled' => $filled];
+    $meta['towns'] = ['communes' => $communes, 'places' => $places, 'without_city' => $need, 'by_commune' => $byCommune, 'by_place' => $byPlace];
     file_put_contents("{$dir}/meta.json", json_encode($meta, JSON_UNESCAPED_SLASHES));
 
-    echo "Read {$places} settlements; {$need} points without a city, {$filled} got the nearest one\n";
+    echo "Read {$communes} communes and {$places} settlements; {$need} points without a city: {$byCommune} by commune, {$byPlace} by nearest settlement\n";
     exit(0);
 }
 

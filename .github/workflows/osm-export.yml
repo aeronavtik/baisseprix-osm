@@ -112,12 +112,13 @@ jobs:
           # Адресов во Франции десятки миллионов: через канал, без файла на десяток гигабайт
           osmium tags-filter france.osm.pbf nwr/addr:housenumber -o addr.osm.pbf --overwrite
           osmium tags-filter france.osm.pbf n/place=city,town,village -o towns.osm.pbf --overwrite
+          osmium tags-filter france.osm.pbf r/admin_level=8 -o communes.osm.pbf --overwrite
           rm -f france.osm.pbf
           set -o pipefail
           osmium export addr.osm.pbf -c addr-export.json -f geojsonseq --geometry-types=point,polygon -x print_record_separator=false -o - | php build.php addresses php://stdin out
-          # Город для точек без addr:city — ближайший населённый пункт (во Франции адрес у магазинов часто пустой)
+          # Город для точек без addr:city — коммуна по границе, вне границ — ближайший населённый пункт (во Франции адрес у магазинов часто пустой)
           osmium export towns.osm.pbf -f geojsonseq --geometry-types=point -x print_record_separator=false -o towns.geojsonseq --overwrite
-          php build.php towns towns.geojsonseq out
+          osmium export communes.osm.pbf -f geojsonseq --geometry-types=polygon -x print_record_separator=false -o - | PLACES=towns.geojsonseq php build.php towns php://stdin out
 
       - uses: actions/configure-pages@v6
         if: steps.download.outputs.skip != 'true'
