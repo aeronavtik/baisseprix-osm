@@ -2,7 +2,7 @@
 
 /*
  Постобработка выгрузки OpenStreetMap для карты магазинов baisseprix.fr (запускается в GitHub Actions).
- Копия build.php из aeronavtik/tieferpreis-at-osm (Австрия) с границей метрополии Франции (20.12.2026).
+ Копия build.php из aeronavtik/promolet-at-osm (Австрия) с границей метрополии Франции (20.12.2026).
 
  php build.php border border.geojson border-fr.geojson
      Из полигонов регионов (admin_level=4, ISO3166-2=FR-…), выгруженных osmium, собирает метрополию с Корсикой одним
