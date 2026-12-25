@@ -1,5 +1,5 @@
 # Еженедельная выгрузка магазинов, торговых центров и ориентиров Франции (метрополия и Корсика) из OpenStreetMap
-# для карты магазинов baisseprix.fr (копия workflow aeronavtik/promolet-at-osm с данными Франции, 20.12.2026). Результат публикуется на GitHub Pages:
+# для карты магазинов promolet.fr (копия workflow aeronavtik/promolet-at-osm с данными Франции, 20.12.2026). Результат публикуется на GitHub Pages:
 #   https://<пользователь>.github.io/<репозиторий>/meta.json, food.json, other.json, places.json
 
 name: OSM export

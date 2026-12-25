@@ -1,6 +1,6 @@
-# BaissePrix OSM export (France)
+# Promolet.fr OSM export (France)
 
-Еженедельная выгрузка из OpenStreetMap для [карты магазинов](https://baisseprix.fr/magasins/) сайта BaissePrix: магазины французских сетей
+Еженедельная выгрузка из OpenStreetMap для [карты магазинов](https://promolet.fr/magasins/) сайта Promolet.fr: магазины французских сетей
 (список — `chains.json`), торговые центры и ориентиры (вокзалы, автовокзалы, рынки, мэрии, больницы, почта, церкви, музеи).
 
 Раз в неделю, в субботу вечером (запасной запуск — во вторник), GitHub Actions скачивает выгрузку Франции с [Geofabrik](https://download.geofabrik.de/europe/france.html),
